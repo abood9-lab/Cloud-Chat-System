@@ -19,6 +19,18 @@ let _baseUrl: string | null = null;
 let _authTokenGetter: AuthTokenGetter | null = null;
 
 /**
+ * Called when any API request receives a 401 Unauthorized response.
+ * Should attempt to refresh the access token and return the new token,
+ * or return null if refresh is not possible (triggering logout).
+ */
+type OnUnauthorizedHandler = () => Promise<string | null>;
+let _onUnauthorized: OnUnauthorizedHandler | null = null;
+
+export function setOnUnauthorized(handler: OnUnauthorizedHandler | null): void {
+  _onUnauthorized = handler;
+}
+
+/**
  * Set a base URL that is prepended to every relative request URL
  * (i.e. paths that start with `/`).
  *
@@ -322,19 +334,13 @@ async function parseSuccessBody(
   }
 }
 
-export async function customFetch<T = unknown>(
+async function doFetch(
   input: RequestInfo | URL,
-  options: CustomFetchOptions = {},
-): Promise<T> {
-  input = applyBaseUrl(input);
-  const { responseType = "auto", headers: headersInit, ...init } = options;
-
+  options: CustomFetchOptions,
+  overrideToken?: string,
+): Promise<Response> {
+  const { headers: headersInit, ...init } = options;
   const method = resolveMethod(input, init.method);
-
-  if (init.body != null && (method === "GET" || method === "HEAD")) {
-    throw new TypeError(`customFetch: ${method} requests cannot have a body.`);
-  }
-
   const headers = mergeHeaders(isRequest(input) ? input.headers : undefined, headersInit);
 
   if (
@@ -345,22 +351,50 @@ export async function customFetch<T = unknown>(
     headers.set("content-type", "application/json");
   }
 
-  if (responseType === "json" && !headers.has("accept")) {
-    headers.set("accept", DEFAULT_JSON_ACCEPT);
-  }
-
-  // Attach bearer token when an auth getter is configured and no
-  // Authorization header has been explicitly provided.
-  if (_authTokenGetter && !headers.has("authorization")) {
-    const token = await _authTokenGetter();
+  if (!headers.has("authorization")) {
+    const token = overrideToken ?? ((_authTokenGetter && (await _authTokenGetter())) ?? null);
     if (token) {
       headers.set("authorization", `Bearer ${token}`);
     }
   }
 
+  return fetch(input, { ...init, method, headers });
+}
+
+export async function customFetch<T = unknown>(
+  input: RequestInfo | URL,
+  options: CustomFetchOptions = {},
+): Promise<T> {
+  input = applyBaseUrl(input);
+  const { responseType = "auto", ...rest } = options;
+
+  const method = resolveMethod(input, rest.method);
+
+  if (rest.body != null && (method === "GET" || method === "HEAD")) {
+    throw new TypeError(`customFetch: ${method} requests cannot have a body.`);
+  }
+
+  if (responseType === "json" && !(rest.headers instanceof Headers
+    ? rest.headers.has("accept")
+    : rest.headers && "accept" in rest.headers)) {
+    rest.headers = mergeHeaders(rest.headers, { accept: DEFAULT_JSON_ACCEPT });
+  }
+
   const requestInfo = { method, url: resolveUrl(input) };
 
-  const response = await fetch(input, { ...init, method, headers });
+  let response = await doFetch(input, rest);
+
+  // ── Auto-refresh on 401 ────────────────────────────────────────────────
+  // Only retry once. Skip refresh routes to avoid infinite loops.
+  const url = requestInfo.url;
+  const isAuthRoute = url.includes("/auth/refresh") || url.includes("/auth/logout") || url.includes("/auth/login") || url.includes("/auth/register");
+
+  if (response.status === 401 && _onUnauthorized && !isAuthRoute) {
+    const newToken = await _onUnauthorized();
+    if (newToken) {
+      response = await doFetch(input, rest, newToken);
+    }
+  }
 
   if (!response.ok) {
     const errorData = await parseErrorBody(response, method);
