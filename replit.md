@@ -1,36 +1,43 @@
-# [Project name]
+# Pixlr
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Instagram-style social app (posts, stories, reels, messages, notifications, explore, vault, close friends) ported from an existing "Cloud Chat" codebase.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
+- `pnpm --filter @workspace/api-server run dev` — run the API server (port 8080, mounted at `/api`)
+- `pnpm --filter @workspace/instagram-clone run dev` — run the frontend (Vite)
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- Required secrets: `MONGODB_URI`, `JWT_SECRET`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `GROQ_API_KEY`
 
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- API: Express 5 + Socket.IO (real-time presence, typing, read receipts) mounted under `/api`, path `/api/socket.io` for websockets
+- DB: MongoDB + Mongoose (not this template's default Postgres/Drizzle)
+- Auth: JWT access tokens + refresh tokens (bcrypt password hashing)
+- Media: Cloudinary (uploads for posts/stories/avatars)
+- AI: Groq (used by `routes/ai.ts`)
+- API codegen: Orval (from OpenAPI spec) — frontend imports generated hooks/types from `@workspace/api-client-react` and `@workspace/api-zod`
+- Build: esbuild (ESM bundle)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/api-server/src/routes/` — one file per domain (auth, posts, stories, messages, notifications, users, explore, reels, vault, close-friends, ai, health)
+- `artifacts/api-server/src/lib/` — auth (JWT/bcrypt), cloudinary, logger, security (rate limiting)
+- `lib/db/src/models/` — Mongoose schemas (User, Post, Story, Message, Notification, RefreshToken, Vault)
+- `lib/api-spec/openapi.yaml` — source of truth for the API contract; regenerate clients after editing
+- `artifacts/instagram-clone/src/` — frontend pages/components (React + Vite)
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- This app was migrated from an existing MongoDB/Mongoose codebase, so it does not use this workspace's default Postgres + Drizzle stack — `lib/db` is Mongoose-only.
+- Socket.IO path `/api/socket.io` stays under the `/api` prefix already covered by the artifact's proxy path, so no separate path entry was needed in `artifact.toml`.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+Instagram-style social app: user auth, posts with likes/comments, stories with highlights, reels, direct messages with real-time presence/typing/read-receipts, notifications, explore/discovery, a PIN-locked vault for private content, and close-friends lists.
 
 ## User preferences
 
@@ -38,7 +45,8 @@ _Populate as you build — explicit user instructions worth remembering across s
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- `bcrypt` needs its native build script approved (`pnpm.onlyBuiltDependencies` in root `package.json`) or install will skip building it and auth will fail at runtime.
+- Any package added under `lib/*` with Node built-ins needs `"types": ["node"]` in its `tsconfig.json` — the base config sets `"types": []` explicitly.
 
 ## Pointers
 
